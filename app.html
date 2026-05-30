@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gesture Controlled 3D Particle System</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+        /* Hidden webcam video element needed for MediaPipe */
+        #webcam {
+            transform: scaleX(-1);
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            width: 200px;
+            height: 150px;
+            border-radius: 10px;
+            border: 2px solid rgba(255, 255, 255, 0.5);
+            z-index: 10;
+            object-fit: cover;
+        }
+        #ui-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            z-index: 10;
+            pointer-events: none;
+            text-shadow: 0px 2px 4px rgba(0,0,0,0.8);
+        }
+        h1 { margin: 0 0 5px 0; font-size: 1.5rem; letter-spacing: 1px; }
+        p { margin: 0; font-size: 0.9rem; color: #ccc; }
+        .gesture-badge {
+            display: inline-block;
+            background: rgba(255, 255, 255, 0.2);
+            padding: 5px 10px;
+            border-radius: 5px;
+            margin-top: 10px;
+            font-weight: bold;
+            backdrop-filter: blur(5px);
+        }
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 1.5rem;
+            z-index: 100;
+            transition: opacity 0.5s;
+        }
+    </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="loading">Loading Camera & AI Models...</div>
+    <div id="canvas-container"></div>
+    <video id="webcam" autoplay playsinline></video>
+
+    <div id="ui-overlay">
+        <h1>Gesture Particle Sandbox</h1>
+        <p>• Move Hand: Rotate & Shift Particles</p>
+        <p>• Pinch Index & Thumb: Scale/Expand System</p>
+        <p>• Open Palm vs. Fist: Morph Shapes</p>
+        <div class="gesture-badge" id="gesture-detector">Detecting hand...</div>
+    </div>
+
+    <script>
+        // --- 1. GLOBAL SETUP & CONSTANTS ---
+        const PARTICLE_COUNT = 15000;
+        let scene, camera, renderer, particleGeometry, particleSystem;
+        let currentPositions, targetPositions, colors;
+        
+        // Interaction states
+        let targetScale = 1;
+        let targetColorHUE = 0.5;
+        let activeShape = 'Saturn'; 
+
+        // DOM elements
+        const videoElement = document.getElementById('webcam');
+        const gestureBadge = document.getElementById('gesture-detector');
+        const loadingScreen = document.getElementById('loading');
+
+        // --- 2. MATHEMATICAL SHAPE TEMPLATES ---
+        // Generates an array of 3D coordinates for different geometries
+        function generateShapeCoordinates(shapeName) {
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                let x = 0, y = 0, z = 0;
+                const i3 = i * 3;
+
+                switch (shapeName) {
+                    case 'Saturn':
+                        // 60% of particles form the ring, 40% form the planet sphere
+                        if (i < PARTICLE_COUNT * 0.6) {
+                            let radius = 6 + Math.random() * 4;
+                            let angle = Math.random() * Math.PI * 2;
+                            x = Math.cos(angle) * radius;
+                            y = (Math.random() - 0.5) * 0.3; 
+                            z = Math.sin(angle) * radius;
+                        } else {
+                            let u = Math.random();
+                            let v = Math.random();
+                            let theta = u * 2.0 * Math.PI;
+                            let phi = Math.acos(2.0 * v - 1.0);
+                            let r = 3.5 * Math.cbrt(Math.random()); 
+                            x = r * Math.sin(phi) * Math.cos(theta);
+                            y = r * Math.sin(phi) * Math.sin(theta);
+                            z = r * Math.cos(phi);
+                        }
+                        break;
+
+                    case 'Heart':
+                        // 3D parametric heart formula
+                        let t = Math.PI * 2 * Math.random();
+                        let phiHeart = (Math.random() - 0.5) * Math.PI;
+                        let rHeart = 0.4 * (Math.random() * 0.4 + 0.6);
+                        
+                        x = 16 * Math.pow(Math.sin(t), 3);
+                        y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                        z = (Math.random() - 0.5) * 5; 
+                        
+                        // Uniform scale adjustment
+                        x *= 0.4; y *= 0.4; z *= 0.4;
+                        break;
+
+                    case 'Flower':
+                        // Phyllotaxis spiraling out into 3D petals
+                        let thetaFlower = i * 0.1;
+                        let rFlower = Math.sqrt(i) * 0.08;
+                        let petalFactor = Math.sin(thetaFlower * 5); 
+                        
+                        x = rFlower * Math.cos(thetaFlower) * (1 + petalFactor * 0.2);
+                        z = rFlower * Math.sin(thetaFlower) * (1 + petalFactor * 0.2);
+                        y = (Math.sin(rFlower) * 2) + (Math.random() - 0.5) * 0.5;
+                        break;
+
+                    case 'Fireworks':
+                        // Spherical shells exploding outwards with trailing math
+                        let burstIndex = Math.floor(i / (PARTICLE_COUNT / 5)); 
+                        let phiFW = Math.acos((Math.random() * 2) - 1);
+                        let thetaFW = Math.random() * Math.PI * 2;
+                        let speed = 2 + Math.random() * 6;
+                        
+                        // Fake timestamp snapshot of an explosion vector
+                        x = Math.sin(phiFW) * Math.cos(thetaFW) * speed;
+                        y = Math.sin(phiFW) * Math.sin(thetaFW) * speed;
+                        z = Math.cos(phiFW) * speed;
+                        break;
+                }
+
+                arr[i3] = x;
+                arr[i3 + 1] = y;
+                arr[i3 + 2] = z;
+            }
+            return arr;
+        }
+
+        // --- 3. INITIALIZE THREE.JS GRAPHICS ---
+        function initThree() {
+            const container = document.getElementById('canvas-container');
+
+            // Scene & Camera
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.015);
+            
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 18;
+
+            // WebGL Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            container.appendChild(renderer.domElement);
+
+            // Populate Particle Arrays
+            particleGeometry = new THREE.BufferGeometry();
+            currentPositions = generateShapeCoordinates('Saturn'); // Initial shape
+            targetPositions = new Float32Array(currentPositions);  // Copy setup
+            colors = new Float32Array(PARTICLE_COUNT * 3);
+
+            // Default Color Fill (HSL rainbow gradient)
+            const colorObj = new THREE.Color();
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                colorObj.setHSL(i / PARTICLE_COUNT, 0.8, 0.5);
+                colors[i * 3] = colorObj.r;
+                colors[i * 3 + 1] = colorObj.g;
+                colors[i * 3 + 2] = colorObj.b;
+            }
+
+            particleGeometry.setAttribute('position', new THREE.BufferAttribute(currentPositions, 3));
+            particleGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            // Custom glowing particle texture via Canvas API
+            const pTexture = createParticleTexture();
+
+            // Material configuration
+            const particleMaterial = new THREE.PointsMaterial({
+                size: 0.18,
+                map: pTexture,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                vertexColors: true
+            });
+
+            // Instantiate points into system
+            particleSystem = new THREE.Points(particleGeometry, particleMaterial);
+            scene.add(particleSystem);
+
+            // Handle Resize events
+            window.addEventListener('resize', onWindowResize);
+            
+            // Fire loop execution
+            animate();
+        }
+
+        // Programmatic texture creation to avoid hosting dependencies
+        function createParticleTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const gradient = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+            gradient.addColorStop(0, 'rgba(255,255,255,1)');
+            gradient.addColorStop(0.2, 'rgba(0,255,255,0.8)');
+            gradient.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, 32, 32);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- 4. ENGINE ANIMATION & LERPING LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const posAttr = particleGeometry.attributes.position;
+            const colAttr = particleGeometry.attributes.color;
+            
+            // Smoothly Morphs Current Positions to Target Coordinates (Linear Interpolation)
+            for (let i = 0; i < PARTICLE_COUNT * 3; i++) {
+                currentPositions[i] += (targetPositions[i] - currentPositions[i]) * 0.08; 
+            }
+            posAttr.needsUpdate = true;
+
+            // Dynamically shift color spectrum based on hand settings
+            const tempColor = new THREE.Color();
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                let baseHue = (i / PARTICLE_COUNT) + targetColorHUE;
+                tempColor.setHSL(baseHue % 1.0, 0.9, 0.6);
+                colors[i * 3] += (tempColor.r - colors[i * 3]) * 0.1;
+                colors[i * 3 + 1] += (tempColor.g - colors[i * 3 + 1]) * 0.1;
+                colors[i * 3 + 2] += (tempColor.b - colors[i * 3 + 2]) * 0.1;
+            }
+            colAttr.needsUpdate = true;
+
+            // Smooth scaling lerp
+            particleSystem.scale.x += (targetScale - particleSystem.scale.x) * 0.1;
+            particleSystem.scale.y += (targetScale - particleSystem.scale.y) * 0.1;
+            particleSystem.scale.z += (targetScale - particleSystem.scale.z) * 0.1;
+
+            // Constant passive cosmic rotation
+            particleSystem.rotation.y += 0.003;
+            particleSystem.rotation.x += 0.001;
+
+            renderer.render(scene, camera);
+        }
+
+        // --- 5. MEDIAPIPE GESTURE TRACKING & INTERACTION LOGIC ---
+        function onHandResults(results) {
+            // Remove loading screen overlay once calculations feed in
+            if (loadingScreen.style.opacity !== '0') {
+                loadingScreen.style.opacity = '0';
+                setTimeout(() => loadingScreen.remove(), 500);
+            }
+
+            if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+                gestureBadge.innerText = "No hand detected";
+                return;
+            }
+
+            const landmarks = results.multiHandLandmarks[0];
+
+            // EXTRACT KEY LANDMARKS (Normalized X, Y, Z coordinates 0.0 - 1.0)
+            const wrist = landmarks[0];
+            const thumbTip = landmarks[4];
+            const indexTip = landmarks[8];
+            const middleTip = landmarks[12];
+            const ringTip = landmarks[16];
+            const pinkyTip = landmarks[20];
+
+            // INTERACTION A: Control Rotation & Translation using Wrist tracking
+            // Center tracking coordinates to allow positive/negative spectrum changes
+            let handX = (wrist.x - 0.5) * 2; 
+            let handY = -(wrist.y - 0.5) * 2; 
+
+            particleSystem.rotation.z = handX * 1.5;
+            particleSystem.position.x = handX * 4;
+            particleSystem.position.y = handY * 4;
+
+            // INTERACTION B: Size/Expansion via Index-Thumb Pinch Distance
+            const pinchDistance = Math.hypot(
+                indexTip.x - thumbTip.x,
+                indexTip.y - thumbTip.y,
+                indexTip.z - thumbTip.z
+            );
+            // Map the proximity directly into matrix scale bounds
+            targetScale = THREE.MathUtils.mapLinear(pinchDistance, 0.03, 0.3, 0.5, 3.0);
+            
+            // Color Shift interaction modulated by vertical hand elevation
+            targetColorHUE = wrist.y;
+
+            // INTERACTION C: Shape Morphing Templates based on Finger Extension State
+            // Check if fingertips are higher than lower finger joints
+            const isIndexExtended = indexTip.y < landmarks[6].y;
+            const isMiddleExtended = middleTip.y < landmarks[10].y;
+            const isRingExtended = ringTip.y < landmarks[14].y;
+            const isPinkyExtended = pinkyTip.y < landmarks[18].y;
+
+            let detectedShape = 'Saturn'; // Base Default template
+
+            if (isIndexExtended && isMiddleExtended && isRingExtended && isPinkyExtended) {
+                detectedShape = 'Fireworks';  // Fully wide-open hand
+            } else if (!isIndexExtended && !isMiddleExtended && !isRingExtended && !isPinkyExtended) {
+                detectedShape = 'Heart';      // Closed fist
+            } else if (isIndexExtended && isMiddleExtended && !isRingExtended && !isPinkyExtended) {
+                detectedShape = 'Flower';     // Victory sign / partial hand
+            }
+
+            // Trigger geometry matrix swap if state transitions
+            if (detectedShape !== activeShape) {
+                activeShape = detectedShape;
+                gestureBadge.innerText = `Shape: ${activeShape}`;
+                targetPositions = generateShapeCoordinates(activeShape);
+            }
+        }
+
+        // --- 6. CORE PIPELINE INITIALIZATION ---
+        initThree();
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults(onHandResults);
+
+        // Instantiating standard system camera hook
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({ image: videoElement });
+            },
+            width: 640,
+            height: 480
+        });
+
+        cameraUtils.start().catch(err => {
+            alert("Camera access denied or failed! Please allow camera permissions and reload.");
+            console.error(err);
+        });
+    </script>
+</body>
+</html>
